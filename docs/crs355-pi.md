@@ -88,7 +88,9 @@ initialization including EnableLaser, standby and PWM. Do not use it to test idl
 behavior. No source polarity or PWM defaults are inferred from the capture.
 
 Shutdown attempts all three commands plus WritePort(0) for marking only.
-A missing shutdown reply fails the run. Keep the run record and never replay
+A missing shutdown reply fails the run. After each successful off sequence,
+GetVersion must report ready and not busy before setup or completion can proceed.
+This checks controller status only. It cannot detect a stuck gate or UV leakage. Keep the run record and never replay
 an ambiguous job. USB loss or process termination can prevent shutdown entirely.
 Software replies do not verify optical output. With suspected unintended emission,
 keep the source physically isolated pending qualified verification of interlocks,

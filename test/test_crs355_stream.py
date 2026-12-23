@@ -20,7 +20,7 @@ class TestStream(unittest.TestCase):
                lambda *a,**kw:events.append(a[0]),sleep=lambda _:None)
         self.assertEqual([n for op,n in commands if op==5],[3])
         self.assertEqual(len(writes),57)
-        self.assertEqual([op for op,n in commands[-4:]],[31,2,14,33])
+        self.assertEqual([op for op,n in commands[-5:]],[31,2,14,33,7])
 
     def test_ambiguous_execute_not_retried_and_cleanup_runs(self):
         commands=[]
@@ -32,17 +32,17 @@ class TestStream(unittest.TestCase):
         with self.assertRaises(IOError):
             stream([bytes(3072)]*4,command,len,lambda *a,**kw:None)
         self.assertEqual(commands.count(5),1)
-        self.assertEqual(commands[-4:],[31,2,14,33])
+        self.assertEqual(commands[-5:],[31,2,14,33,7])
 
     def test_deadline_cleans_up(self):
         now=[0]; commands=[]
         def command(op,*args):
             commands.append(op)
-            return (0,0,0,0)
+            return (0,0,0,32 if 31 in commands else 0)
         def sleep(dt):
             now[0]+=dt
         with self.assertRaises(TimeoutError):
             stream([bytes(3072)],command,len,lambda *a,**kw:None,
                    timeout=.02,clock=lambda:now[0],sleep=sleep)
         self.assertNotIn(5,commands)
-        self.assertEqual(commands[-4:],[31,2,14,33])
+        self.assertEqual(commands[-5:],[31,2,14,33,7])

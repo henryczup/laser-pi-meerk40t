@@ -31,10 +31,11 @@ class TestShutdown(unittest.TestCase):
             sent.append(op)
             if len(sent) == 2:
                 raise IOError("disable failed")
+            return (0, 0, 0, 32)
 
         with self.assertRaises(IOError):
             trace(send, [(1, 1)], 1, correction=[(0, 0)])
-        self.assertEqual(sent, [31, 2, 31, 2, 14])
+        self.assertEqual(sent, [31, 2, 31, 2, 14, 7])
 
     def test_upload_failure_keeps_frame_gpio_free(self):
         sent = []
@@ -43,10 +44,11 @@ class TestShutdown(unittest.TestCase):
             sent.append(op)
             if op == 16:
                 raise IOError("upload failed")
+            return (0, 0, 0, 32)
 
         with self.assertRaises(IOError):
             trace(send, [(1, 1)], 1, correction=[(0, 0)])
-        self.assertEqual(sent, [31, 2, 14, 21, 16, 31, 2, 14])
+        self.assertEqual(sent, [31, 2, 14, 7, 21, 16, 31, 2, 14, 7])
 
     def test_expired_job_uses_separate_shutdown_transport(self):
         sent = []
@@ -56,8 +58,8 @@ class TestShutdown(unittest.TestCase):
 
         with self.assertRaises(TimeoutError):
             stream([bytes(3072)], expired, len, lambda *a, **kw: None,
-                   shutdown_command=lambda *words: sent.append(words))
-        self.assertEqual(sent, [(31,), (2,), (14,), (33, 0)])
+                   shutdown_command=lambda *words: sent.append(words) or (0, 0, 0, 32))
+        self.assertEqual(sent, [(31,), (2,), (14,), (33, 0), (7,)])
 
     def test_failed_preflight_does_not_continue(self):
         sent = []
@@ -80,8 +82,31 @@ class TestShutdown(unittest.TestCase):
                 now[0] += 3
             if op == 13:
                 now[0] += 1
+            return (0, 0, 0, 32)
 
         trace(send, [(1, 1)], 1, clock=lambda: now[0], sleep=lambda _: None,
               correction=[(0, 0)])
         self.assertEqual(sent.count(13), 1)
-        self.assertEqual(sent[-3:], [31, 2, 14])
+        self.assertEqual(sent[-4:], [31, 2, 14, 7])
+
+    def test_invalid_status_prevents_upload_and_motion(self):
+        for reply in (None, (0,), (0, 0, 0, 0), (0, 0, 0, 36)):
+            with self.subTest(reply=reply):
+                sent = []
+
+                def send(op, *args, **kwargs):
+                    sent.append(op)
+                    return reply if len(sent) == 4 else (0, 0, 0, 32)
+
+                with self.assertRaisesRegex(RuntimeError, 'status'):
+                    trace(send, [(1, 1)], 1, correction=[(1, 1)])
+                self.assertEqual(sent, [31, 2, 14, 7] * 2)
+
+    def test_shutdown_busy_is_logged_as_failure(self):
+        events = []
+        with self.assertRaisesRegex(RuntimeError, 'not ready and idle'):
+            shutdown(lambda *args: (0, 0, 0, 36), marking=True,
+                     event=lambda name, **kw: events.append((name, kw)))
+        self.assertTrue(events[0][1]['errors'])
+        self.assertEqual(events[1][0], 'cleanup_error')
+        self.assertEqual(events[1][1]['command'], 7)
