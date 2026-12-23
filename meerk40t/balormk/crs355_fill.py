@@ -5,6 +5,7 @@ from pathlib import Path
 import json,hashlib,struct,time,sys,datetime
 from meerk40t.balormk.controller import GalvoController,list_command_lookup
 from meerk40t.balormk.crs355 import INITIALIZE_AFTER_COR
+from meerk40t.balormk.crs355_shutdown import require_off, shutdown
 import argparse, re
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--data-dir", type=Path, required=True,
@@ -68,8 +69,10 @@ deadline=time.monotonic()+1800
 def cmd(op,*args,read=True,cleanup=False):
  if not cleanup and time.monotonic()>deadline:raise TimeoutError('Overall commissioning deadline reached')
  data=struct.pack('<6H',op,*args,*([0]*(5-len(args))))
- assert d.write(2,data,timeout=1000)==12
+ if d.write(2,data,timeout=1000)!=12:raise IOError('Short command write')
  if read:return struct.unpack('<4H',bytes(d.read(0x88,8,timeout=1000)))
+def cleanup_cmd(*words):
+ return cmd(*words,cleanup=True)
 def wait_idle(seconds=5):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
@@ -84,8 +87,9 @@ try:
  identity=json.loads((BASE/'controller-identity.json').read_text())
  from meerk40t.balormk.crs355_identity import identify
  version,serial,drained=identify(d,cmd,identity['queries'],usb.core.USBTimeoutError)
- event('identity_verified',status=version[3],queued_replies_discarded=drained)
  initialized=True
+ require_off(cmd)
+ event('identity_verified',status=version[3],queued_replies_discarded=drained)
  cmd(3);cmd(0x15,1)
  for i,(x,y) in enumerate(table):cmd(0x10,x,y,0 if i==0 else 1,read=False)
  event('correction_uploaded',entries=len(table))
@@ -95,16 +99,18 @@ try:
  event('fill_validated',mark_segments=mark_count,job_sha256=args.job_sha256,mark_speed_mm_s=args.mark_speed)
  # May execute during streaming; never retry an ambiguous transport failure.
  execute_sent=True
- stream(blocks,cmd,lambda block:d.write(2,block,timeout=1000),event,timeout=1700)
+ stream(blocks,cmd,lambda block:d.write(2,block,timeout=1000),event,timeout=1700,shutdown_command=cleanup_cmd)
  complete=True
 except BaseException as exc:
  event('error',error=repr(exc),execute_may_have_been_sent=execute_sent)
  raise
 finally:
- if d is not None and initialized:
-  for op,args in [(0x1f,()),(2,()),(0x21,(0,))]:
-   try:cmd(op,*args,cleanup=True)
-   except Exception as exc:event('cleanup_error',command=op,error=repr(exc))
-  event('stop_disable_commands_attempted',controller_completion_seen=complete)
- if d is not None:usb.util.dispose_resources(d)
- log.close()
+ try:
+  if initialized:
+   shutdown(cleanup_cmd,marking=True,event=event)
+   event('stop_disable_commands_attempted',controller_completion_seen=complete)
+ finally:
+  try:
+   if d is not None:usb.util.dispose_resources(d)
+  finally:
+   log.close()

@@ -79,6 +79,22 @@ or as an installation check. Never automatically retry after an uncertain result
 No physical test, active service switch or removal is performed merely by
 installing or testing this fork.
 
+## Standalone runner shutdown
+
+After identity and busy checks, the square, fill and framing runners request
+StopExecute, DisableLaser and LaserSignalOff before correction upload. The square
+runner shares the station lock and queue checks. Marking still uses the captured
+initialization including EnableLaser, standby and PWM. Do not use it to test idle
+behavior. No source polarity or PWM defaults are inferred from the capture.
+
+Shutdown attempts all three commands plus WritePort(0) for marking only.
+A missing shutdown reply fails the run. Keep the run record and never replay
+an ambiguous job. USB loss or process termination can prevent shutdown entirely.
+Software replies do not verify optical output. With suspected unintended emission,
+keep the source physically isolated pending qualified verification of interlocks,
+gate, enable, PWM and optical output through startup, framing, idle, stop, exit
+and USB loss/recovery. These changes do not affect LightBurn.
+
 ## Bounded external-pointer framing
 
 The standalone fill and frame runners synchronize the USB input queue before

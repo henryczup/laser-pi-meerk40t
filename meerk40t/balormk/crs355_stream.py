@@ -2,6 +2,8 @@
 import struct
 import time
 
+from meerk40t.balormk.crs355_shutdown import shutdown
+
 END = (0x8002,0,0,0,0,0)
 
 
@@ -17,11 +19,11 @@ def packets(commands):
 
 
 def stream(blocks, command, write, event, timeout=1800,
-           clock=time.monotonic, sleep=time.sleep):
+           clock=time.monotonic, sleep=time.sleep, *, shutdown_command=None):
     """Follow upstream's three-packet prefill, with one ExecuteList and no retry.
 
     Caller owns identity, job/calibration checks, exclusive records and source
-    initialization. This function always attempts stop/disable/port-zero cleanup.
+    initialization. This function always attempts stop/disable/signal-off/port-zero cleanup.
     """
     deadline=clock()+timeout
     started=False
@@ -53,12 +55,5 @@ def stream(blocks, command, write, event, timeout=1800,
         wait(idle=True)
         event('controller_idle',physical_result_unverified=True)
     finally:
-        failures=[]
-        for op,args in [(0x1f,()),(2,()),(0x21,(0,))]:
-            try:
-                command(op,*args)
-            except Exception as exc:
-                failures.append(repr(exc))
-        event('cleanup',errors=failures)
-        if failures:
-            raise RuntimeError('Cleanup failed: '+str(failures))
+        shutdown(command if shutdown_command is None else shutdown_command,
+                 marking=True, event=event)

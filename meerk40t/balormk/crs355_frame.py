@@ -11,6 +11,8 @@ from pathlib import Path
 import struct
 import time
 
+from meerk40t.balormk.crs355_shutdown import require_off, shutdown
+
 from meerk40t.balormk.controller import GalvoController
 
 COR_HASH = '7527534eabab8cf0ff6960a50355e25ac605f30184a67f66f80b5b2010a9cd22'
@@ -83,18 +85,25 @@ def outline_points(paths, bounds, scale_x, scale_y):
     return result
 
 
-def trace(send, points, seconds, clock=time.monotonic, sleep=time.sleep, interval=0.005, should_stop=lambda: False, continuous=False):
+def trace(send, points, seconds, clock=time.monotonic, sleep=time.sleep, interval=0.005, should_stop=lambda: False, continuous=False, *, correction=None):
     if not math.isfinite(interval) or not 0 <= interval <= 0.02:
         raise ValueError('Interval must be between zero and 20ms')
     if not math.isfinite(seconds) or not 0 < seconds <= 60:
         raise ValueError('Frame duration must be 0–60 seconds')
-    deadline = float("inf") if continuous else clock()+seconds
     previous = (32768,32768)
     try:
-        send(31)  # StopExecute
-        send(2)   # DisableLaser
-        send(14)  # LaserSignalOff
+        require_off(send)
+        if correction is not None:
+            send(21, 1)
+            for index, (x, y) in enumerate(correction):
+                if should_stop():
+                    return
+                send(16, x, y, int(index != 0), read=False)
+            require_off(send)
         send(18)  # ResetList; never execute a stale marking list
+        if correction is not None and not should_stop():
+            print('RED FRAME STARTED: scanner-only commands; optical state unverified', flush=True)
+        deadline = float("inf") if continuous else clock()+seconds
         while clock() < deadline and not should_stop():
             for x,y in points:
                 if clock() >= deadline or should_stop():
@@ -104,14 +113,7 @@ def trace(send, points, seconds, clock=time.monotonic, sleep=time.sleep, interva
                 previous = (x,y)
                 sleep(interval)
     finally:
-        errors = []
-        for op in (31, 2, 14):
-            try:
-                send(op)
-            except Exception as exc:
-                errors.append(str(exc))
-        if errors:
-            raise RuntimeError('Framing cleanup failed: '+ '; '.join(errors))
+        shutdown(send)
 
 
 def main():
@@ -177,15 +179,9 @@ def main():
             from meerk40t.balormk.crs355_identity import identify
             version, serial, drained = identify(dev, send, identity, usb.core.USBTimeoutError)
             print(json.dumps({'identity_verified': True, 'queued_replies_discarded': drained}), flush=True)
-            send(2)
-            send(14)
-            send(21,1)
-            for index,(x,y) in enumerate(table):
-                send(16,x,y,int(index!=0),read=False)
-            print('RED FRAME STARTED: UV disabled; scanner-only moves',flush=True)
             trace(send,points,args.seconds,interval=0 if args.fast else 0.005,
-                  should_stop=lambda: stop_requested, continuous=args.until_stopped)
-            print('RED FRAME STOPPED: stop/disable/signal-off acknowledged',flush=True)
+                  should_stop=lambda: stop_requested, continuous=args.until_stopped, correction=table)
+            print('RED FRAME STOPPED: shutdown replies received; optical state unverified',flush=True)
         finally:
             usb.util.dispose_resources(dev)
 

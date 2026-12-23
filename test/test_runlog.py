@@ -33,7 +33,7 @@ class TestRunLog(unittest.TestCase):
         event('stop_disable_commands_attempted', controller_completion_seen=True)
         events = [json.loads(line) for line in log.getvalue().splitlines()]
         self.assertEqual(commands.count(5), 1)
-        self.assertEqual(commands[-3:], [31,2,33])
+        self.assertEqual(commands[-4:], [31,2,14,33])
         self.assertEqual(events[-2]['errors'], [])
         self.assertEqual(events[-2]['event'], 'cleanup')
         self.assertTrue(events[-1]['controller_completion_seen'])

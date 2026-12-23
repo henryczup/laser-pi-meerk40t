@@ -5,6 +5,7 @@ from pathlib import Path
 import json,hashlib,struct,time,sys,datetime
 from meerk40t.balormk.controller import GalvoController,list_command_lookup
 from meerk40t.balormk.crs355 import INITIALIZE_AFTER_COR
+from meerk40t.balormk.crs355_shutdown import require_off, shutdown
 import argparse, re
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--data-dir", type=Path, required=True,
@@ -12,6 +13,7 @@ parser.add_argument("--data-dir", type=Path, required=True,
 parser.add_argument("--run-id", help="Unique record name; existing records must never be removed")
 parser.add_argument("--execute-approved-single-test", action="store_true")
 args = parser.parse_args()
+if not __debug__:raise RuntimeError("Do not run hardware tools with Python -O")
 BASE = args.data_dir.resolve()
 if args.execute_approved_single_test and (not args.run_id or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", args.run_id)):
     parser.error("Execution requires a unique alphanumeric --run-id")
@@ -40,6 +42,9 @@ print('PASS exact job/calibration hashes, six mark segments, 10mm bounds, fixed 
 if not args.execute_approved_single_test:raise SystemExit(0)
 
 import usb.core,usb.util
+import fcntl
+hardware_lock=(BASE/'red-frame.lock').open('a')
+fcntl.flock(hardware_lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
 logfile=BASE/('commissioning-square-'+args.run_id+'.jsonl')
 marker=BASE/('commissioning-square-'+args.run_id+'.started')
 # An interrupted command must never be automatically repeated.
@@ -52,8 +57,10 @@ deadline=time.monotonic()+30
 def cmd(op,*args,read=True,cleanup=False):
  if not cleanup and time.monotonic()>deadline:raise TimeoutError('Overall commissioning deadline reached')
  data=struct.pack('<6H',op,*args,*([0]*(5-len(args))))
- assert d.write(2,data,timeout=1000)==12
+ if d.write(2,data,timeout=1000)!=12:raise IOError('Short command write')
  if read:return struct.unpack('<4H',bytes(d.read(0x88,8,timeout=1000)))
+def cleanup_cmd(*words):
+ return cmd(*words,cleanup=True)
 def wait_idle(seconds=5):
  end=time.monotonic()+seconds
  while time.monotonic()<end:
@@ -65,20 +72,19 @@ try:
  d=usb.core.find(idVendor=0x9588,idProduct=0x9899)
  if d is None:raise RuntimeError('Controller missing')
  usb.util.claim_interface(d,0)
- version=cmd(7);serial=cmd(9)
  identity=json.loads((BASE/'controller-identity.json').read_text())
- assert list(version[:3])==identity['queries']['version']['words'][:3],'Controller version mismatch'
- assert list(serial[:3])==identity['queries']['serial']['words'][:3],'Controller identity mismatch'
- if version[3]&4:raise RuntimeError('Controller busy: test not started')
- event('identity_verified',status=version[3])
+ from meerk40t.balormk.crs355_identity import identify
+ version,serial,drained=identify(d,cmd,identity['queries'],usb.core.USBTimeoutError)
  initialized=True
+ require_off(cmd)
+ event('identity_verified',status=version[3],queued_replies_discarded=drained)
  cmd(3);cmd(0x15,1)
  for i,(x,y) in enumerate(table):cmd(0x10,x,y,0 if i==0 else 1,read=False)
  event('correction_uploaded',entries=len(table))
  for c in INITIALIZE_AFTER_COR:cmd(*c)
  cmd(0x12);cmd(0x21,0)
  wait_idle()
- assert d.write(2,packet,timeout=1000)==3072
+ if d.write(2,packet,timeout=1000)!=3072:raise IOError('Short packet write')
  cmd(0x19,0)
  event('single_job_loaded',mark_segments=6)
  # One and only one ExecuteList command. No retries after any uncertain result.
@@ -95,10 +101,12 @@ except BaseException as exc:
  event('error',error=repr(exc),execute_may_have_been_sent=execute_sent)
  raise
 finally:
- if d is not None and initialized:
-  for op,args in [(0x1f,()),(2,()),(0x21,(0,))]:
-   try:cmd(op,*args,cleanup=True)
-   except Exception as exc:event('cleanup_error',command=op,error=repr(exc))
-  event('stop_disable_commands_attempted',controller_completion_seen=complete)
- if d is not None:usb.util.dispose_resources(d)
- log.close()
+ try:
+  if initialized:
+   shutdown(cleanup_cmd,marking=True,event=event)
+   event('stop_disable_commands_attempted',controller_completion_seen=complete)
+ finally:
+  try:
+   if d is not None:usb.util.dispose_resources(d)
+  finally:
+   log.close()
